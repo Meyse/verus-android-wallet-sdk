@@ -1,5 +1,6 @@
 package cash.z.ecc.android.sdk.internal.storage.block
 
+import android.util.Log
 import androidx.annotation.VisibleForTesting
 import cash.z.ecc.android.sdk.internal.Twig
 import cash.z.ecc.android.sdk.internal.TypesafeBackend
@@ -98,10 +99,15 @@ internal class FileCompactBlockRepository(
      */
     private suspend fun clearAtStart(blockCacheRoot: File) {
         backend.rewindBlockMetadataToHeight(BlockHeight(0))
+        val entries = withContext(Dispatchers.IO) { blocksDirectory.list()?.size }
         check(deleteAllCompactBlockFiles()) {
             "The block cache in ${blockCacheRoot.path} could not be cleared."
         }
-        Twig.info { "Block cache cleared at start: ${blocksDirectory.path}" }
+        // android.util.Log, not Twig: the consumer ProGuard rules strip Twig info lines from release apps, and QA
+        // checks this line. Logs a count and a folder name only.
+        runCatching {
+            Log.i(LOG_TAG, "block cache cleared at start: ${entries ?: 0} entries removed, rows cleared")
+        }
     }
 
     companion object {
@@ -114,6 +120,11 @@ internal class FileCompactBlockRepository(
          * The suffix for block file name
          */
         const val BLOCK_FILENAME_SUFFIX = "-compactblock"
+
+        /**
+         * Logcat tag of the Valu block cache line written at start.
+         */
+        const val LOG_TAG = "VerusBlockCache"
 
         /**
          * @param blockCacheRoot The root directory for the compact block cache (contains the database and a
