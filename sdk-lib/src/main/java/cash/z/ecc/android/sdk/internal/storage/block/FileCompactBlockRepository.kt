@@ -88,28 +88,6 @@ internal class FileCompactBlockRepository(
             }
         }
 
-    /**
-     * Run once for each new repository, before the processor can read anything: every synchronizer of this process
-     * (and so the first sync of each process) starts from an empty cache. All metadata rows go first, then all files.
-     * So no file written by an earlier process (possibly short after a power loss, or written by an older SDK) is
-     * ever read, and every row the scanner can see was written in this process after its file was complete. The
-     * wallet database keeps the scan progress, so the sync continues from the wallet's saved height.
-     *
-     * @throws IllegalStateException when the cache cannot be cleared; `Synchronizer.new` then fails.
-     */
-    private suspend fun clearAtStart(blockCacheRoot: File) {
-        backend.rewindBlockMetadataToHeight(BlockHeight(0))
-        val entries = withContext(Dispatchers.IO) { blocksDirectory.list()?.size }
-        check(deleteAllCompactBlockFiles()) {
-            "The block cache in ${blockCacheRoot.path} could not be cleared."
-        }
-        // android.util.Log, not Twig: the consumer ProGuard rules strip Twig info lines from release apps, and QA
-        // checks this line. Logs a count and a folder name only.
-        runCatching {
-            Log.i(LOG_TAG, "block cache cleared at start: ${entries ?: 0} entries removed, rows cleared")
-        }
-    }
-
     companion object {
         /**
          * The name of the directory for downloading blocks
@@ -143,11 +121,49 @@ internal class FileCompactBlockRepository(
                 error("${blocksDirectory.path} directory does not exist and could not be created.")
             }
 
+            clearAtStart(blockCacheRoot, blocksDirectory)
+
             backend.initBlockMetaDb()
 
-            val repository = FileCompactBlockRepository(blocksDirectory, backend)
-            repository.clearAtStart(blockCacheRoot)
-            return repository
+            return FileCompactBlockRepository(blocksDirectory, backend)
+        }
+
+        /**
+         * Metadata database files at the cache root, as the Rust `FsBlockDb` names them, journal files first.
+         */
+        internal val BLOCK_META_DB_FILES =
+            listOf("blockmeta.sqlite-journal", "blockmeta.sqlite-wal", "blockmeta.sqlite-shm", "blockmeta.sqlite")
+
+        /**
+         * Runs in [new] (once per `Synchronizer.new`, so before the first sync of each process), before the metadata
+         * database is opened: deletes the metadata database (all rows) and then every block file; [new] then creates
+         * an empty metadata database. So no file written by an earlier process (possibly short after a power loss, or
+         * written by an older SDK) is ever read, and every row the scanner can see was written in this process after
+         * its file was complete. The wallet database keeps the scan progress, so the sync continues from the wallet's
+         * saved height. Deleting the file instead of its rows is instant even when an older SDK left millions of rows
+         * (it never removed rows after a scan).
+         *
+         * @throws IllegalStateException when anything cannot be deleted; `Synchronizer.new` then fails.
+         */
+        private suspend fun clearAtStart(
+            blockCacheRoot: File,
+            blocksDirectory: File
+        ) = withContext(Dispatchers.IO) {
+            BLOCK_META_DB_FILES.forEach { name ->
+                val file = File(blockCacheRoot, name)
+                check(file.delete() || !file.exists()) {
+                    "The block metadata file ${file.path} could not be deleted."
+                }
+            }
+            val entries = blocksDirectory.list()?.size
+            check(deleteAllEntries(blocksDirectory)) {
+                "The block cache in ${blocksDirectory.path} could not be cleared."
+            }
+            // android.util.Log, not Twig: the consumer ProGuard rules strip Twig info lines from release apps, and QA
+            // checks this line. Logs a count only.
+            runCatching {
+                Log.i(LOG_TAG, "block cache cleared at start: ${entries ?: 0} entries removed, metadata database reset")
+            }
         }
     }
 }

@@ -65,7 +65,6 @@ class FileCompactBlockRepositoryCacheTest {
                     )
                     Unit
                 }
-                "rewindBlockMetadataToHeight" -> Unit
                 else -> error("unexpected backend call ${method.name}")
             }
         } as Backend
@@ -204,17 +203,34 @@ class FileCompactBlockRepositoryCacheTest {
     }
 
     @Test
-    fun newRepositoryClearsRowsThenFilesBeforeAnyRead() =
+    fun newRepositoryClearsMetadataAndFilesBeforeTheMetadataDbIsOpened() =
         runBlocking {
-            // Files from an earlier process (one of them short) and a leftover temporary file.
+            // Files from an earlier process (one of them short), a leftover temporary file, and the metadata
+            // database with a journal (rows that pointed at those files).
             File(blocksDir, "7000000-aa-compactblock").writeBytes(ByteArray(300))
             File(blocksDir, "7000001-bb-compactblock").writeBytes(ByteArray(3))
             File(blocksDir, "7000002-cc-compactblock.tmp").writeBytes(ByteArray(3))
+            File(root, "blockmeta.sqlite").writeBytes(ByteArray(4096))
+            File(root, "blockmeta.sqlite-journal").writeBytes(ByteArray(512))
+            val walletDbNeighbour = File(root, "other.sqlite").apply { writeBytes(ByteArray(10)) }
 
-            FileCompactBlockRepository.new(root, TypesafeBackendImpl(recordingBackend()))
+            val backend =
+                Proxy.newProxyInstance(Backend::class.java.classLoader, arrayOf(Backend::class.java)) { _, method, _ ->
+                    calls.add(method.name)
+                    // When the metadata database is opened, everything old is already gone.
+                    assertEquals("initBlockMetaDb", method.name)
+                    assertFalse(File(root, "blockmeta.sqlite").exists())
+                    assertFalse(File(root, "blockmeta.sqlite-journal").exists())
+                    assertEquals(0, blocksDir.list()!!.size)
+                    0
+                } as Backend
 
-            assertEquals(listOf("initBlockMetaDb", "rewindBlockMetadataToHeight"), calls)
+            FileCompactBlockRepository.new(root, TypesafeBackendImpl(backend))
+
+            assertEquals(listOf("initBlockMetaDb"), calls)
             assertEquals(0, blocksDir.list()!!.size)
+            // Only the cache's own files are touched.
+            assertTrue(walletDbNeighbour.exists())
         }
 
     @Test
