@@ -33,6 +33,7 @@ class FileCompactBlockRepositoryCacheTest {
     private val calls = mutableListOf<String>()
     private val savedRows = mutableListOf<List<JniBlockMeta>>()
     private val filesCompleteAtSave = mutableListOf<Boolean>()
+    private val filesOnDiskAtSave = mutableListOf<Int>()
     private val expectedBytes = mutableMapOf<Long, ByteArray>()
 
     @BeforeTest
@@ -47,6 +48,9 @@ class FileCompactBlockRepositoryCacheTest {
         root.deleteRecursively()
     }
 
+    /** When set, every metadata save throws it (after recording the call). */
+    private var saveFailure: Throwable? = null
+
     private fun recordingBackend(): Backend =
         Proxy.newProxyInstance(Backend::class.java.classLoader, arrayOf(Backend::class.java)) { _, method, args ->
             calls.add(method.name)
@@ -57,12 +61,14 @@ class FileCompactBlockRepositoryCacheTest {
                     @Suppress("UNCHECKED_CAST")
                     val rows = args!![0] as List<JniBlockMeta>
                     savedRows.add(rows.toList())
+                    filesOnDiskAtSave.add(blocksDir.list()!!.size)
                     filesCompleteAtSave.add(
                         rows.all { row ->
                             val file = File(blocksDir, "${row.height}-${row.hash.toHexReversed()}-compactblock")
                             file.isFile && file.readBytes().contentEquals(expectedBytes.getValue(row.height))
                         }
                     )
+                    saveFailure?.let { throw it }
                     Unit
                 }
                 else -> error("unexpected backend call ${method.name}")
@@ -93,7 +99,7 @@ class FileCompactBlockRepositoryCacheTest {
     @Test
     fun rowsAreSavedOnceAfterEveryFileOfTheCallIsComplete() =
         runBlocking {
-            val blocks = (1_000_000L until 1_000_250L).map { block(it) }
+            val blocks = (1_000_000L until 1_000_080L).map { block(it) }
 
             val written = repository().write(blocks.asFlow())
 
@@ -120,6 +126,46 @@ class FileCompactBlockRepositoryCacheTest {
             // Files without rows are never read by the scanner; the retry overwrites them.
             assertTrue(savedRows.isEmpty())
             assertTrue(calls.isEmpty())
+        }
+
+    @Test
+    fun aFullBatchIsSavedInCallsOfAtMost100RowsAfterAllItsFiles() =
+        runBlocking {
+            // A 1000-block batch: on Android 7 one JNI call with 1000 rows overflows the local reference table.
+            val blocks = (1_100_000L until 1_101_000L).map { block(it) }
+
+            val written = repository().write(blocks.asFlow())
+
+            assertEquals(1_000, written.size)
+            assertEquals(10, savedRows.size)
+            assertTrue(savedRows.all { it.size <= FileCompactBlockRepository.METADATA_ROWS_PER_CALL })
+            assertEquals(blocks.map { it.height }, savedRows.flatten().map { it.height })
+            assertTrue(filesCompleteAtSave.all { it })
+            // Every save, the first one too, runs after every file of the batch is written.
+            assertEquals(List(10) { 1_000 }, filesOnDiskAtSave)
+        }
+
+    @Test
+    fun aFailedMetadataSaveFailsTheWrite() =
+        runBlocking {
+            val blocks = (1_200_000L until 1_200_250L).map { block(it) }
+            saveFailure = IllegalStateException("database is locked")
+
+            // The caller (download retry) sees the failure; nothing is returned for scanning.
+            val error = assertFailsWith<IllegalStateException> { repository().write(blocks.asFlow()) }
+            assertEquals("database is locked", error.message)
+            // It stops at the first failed call.
+            assertEquals(listOf("writeBlockMetadata"), calls)
+        }
+
+    @Test
+    fun aCancelledMetadataSavePropagatesTheCancellation() =
+        runBlocking {
+            val blocks = (1_300_000L until 1_300_010L).map { block(it) }
+            saveFailure = kotlinx.coroutines.CancellationException("stopped")
+
+            assertFailsWith<kotlinx.coroutines.CancellationException> { repository().write(blocks.asFlow()) }
+            assertEquals(listOf("writeBlockMetadata"), calls)
         }
 
     @Test

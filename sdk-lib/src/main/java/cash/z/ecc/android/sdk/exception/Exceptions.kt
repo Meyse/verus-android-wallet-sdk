@@ -248,7 +248,7 @@ sealed class InitializeException(message: String, cause: Throwable? = null) : Sd
  * Exceptions thrown while interacting with lightwalletd.
  */
 sealed class LightWalletException(message: String, cause: Throwable? = null) : SdkException(message, cause) {
-    class DownloadBlockException(code: Int, description: String?, cause: Throwable) : SdkException(
+    class DownloadBlockException(val code: Int, description: String?, cause: Throwable) : SdkException(
         "Failed to download block with code: $code due to: ${description ?: "-"}",
         cause
     )

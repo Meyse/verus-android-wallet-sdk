@@ -1086,6 +1086,16 @@ class CompactBlockProcessor internal constructor(
         internal const val SYNC_BATCH_SIZE = 1000
 
         /**
+         * Valu: blocks per request when a whole batch hit the server deadline ([downloadBatchOfBlocks]).
+         */
+        internal const val DOWNLOAD_PART_SIZE = 100
+
+        /**
+         * gRPC status code DEADLINE_EXCEEDED, as [LightWalletException.DownloadBlockException.code] carries it.
+         */
+        internal const val GRPC_DEADLINE_EXCEEDED = 4
+
+        /**
          * Default size of batch of blocks for running the transaction enhancing.
          */
         internal const val ENHANCE_BATCH_SIZE = 1000
@@ -1721,6 +1731,13 @@ class CompactBlockProcessor internal constructor(
             var downloadedBlocks = listOf<JniBlockMeta>()
             var downloadException: CompactBlockProcessorException.FailedDownloadException? = null
 
+            // Valu: after a request of the whole batch hits the server deadline, the same range is requested in
+            // parts of DOWNLOAD_PART_SIZE blocks (as before the batch size of 1000); parts already written are kept
+            // across retries.
+            var inParts = false
+            val partBlocks = mutableListOf<JniBlockMeta>()
+            var nextPartStart = batch.range.start
+
             retryUpToAndContinue(
                 retries = RETRIES,
                 exceptionWrapper = {
@@ -1733,7 +1750,27 @@ class CompactBlockProcessor internal constructor(
                 } else {
                     Twig.warn { "Retrying to download batch $batch after $failedAttempts failure(s)..." }
                 }
-                downloadedBlocks = downloader.downloadBlockRange(batch.range)
+                if (!inParts) {
+                    try {
+                        downloadedBlocks = downloader.downloadBlockRange(batch.range)
+                    } catch (e: LightWalletException.DownloadBlockException) {
+                        if (e.code == GRPC_DEADLINE_EXCEEDED && batch.range.length() > DOWNLOAD_PART_SIZE) {
+                            Twig.warn { "Batch $batch hit the server deadline: downloading it in parts" }
+                            inParts = true
+                        }
+                        throw e
+                    }
+                } else {
+                    while (nextPartStart <= batch.range.endInclusive) {
+                        val partEnd =
+                            BlockHeight(
+                                min(nextPartStart.value + DOWNLOAD_PART_SIZE - 1, batch.range.endInclusive.value)
+                            )
+                        partBlocks.addAll(downloader.downloadBlockRange(nextPartStart..partEnd))
+                        nextPartStart = partEnd + 1
+                    }
+                    downloadedBlocks = partBlocks.toList()
+                }
             }
             traceScope.end()
             Twig.verbose { "Successfully downloaded batch: $batch of $downloadedBlocks blocks" }
@@ -1841,8 +1878,11 @@ class CompactBlockProcessor internal constructor(
             Twig.verbose { "Starting to delete temporary block files from batch: $batch" }
             val traceScope = TraceScope("CompactBlockProcessor.deleteFilesOfBatchOfBlocks")
 
+            // Valu: the batch list lives for the whole range; drop this batch's block list after its last use here.
+            val batchBlocks = batch.blocks
+            batch.blocks = null
             val result =
-                batch.blocks?.let { blocks ->
+                batchBlocks?.let { blocks ->
                     val deleted = downloader.compactBlockRepository.deleteCompactBlockFiles(blocks)
                     if (deleted) {
                         Twig.verbose { "Successfully deleted all temporary batched block files" }

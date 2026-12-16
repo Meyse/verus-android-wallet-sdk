@@ -29,9 +29,14 @@ internal class FileCompactBlockRepository(
      * delete before the write. All file I/O of the call runs in one [Dispatchers.IO] context.
      *
      * Fund-safety rule: the Rust scanner reads only blocks that have a metadata row, and the rows of this call are
-     * saved once, after every file of the call is completely written. A file that is short (a write that failed or a
+     * saved only after every file of the call is completely written. A file that is short (a write that failed or a
      * process killed during the write) has no row from this call; the next write of that block truncates it. A failed
      * write also removes its own partial file before the error propagates.
+     *
+     * The rows go to the backend in calls of at most [METADATA_ROWS_PER_CALL] rows: the JNI side keeps a local
+     * reference per row until the call returns, and Android before 8.0 aborts the process above 512 of them. A failed
+     * metadata save (also a cancellation) fails this write, so the caller's download retry runs and nothing of this
+     * call is scanned.
      */
     override suspend fun write(blocks: Flow<CompactBlockUnsafe>): List<JniBlockMeta> =
         withContext(Dispatchers.IO) {
@@ -49,14 +54,17 @@ internal class FileCompactBlockRepository(
         }
 
     /*
-     * Write the block metadata rows of one write call, after all its files are written.
+     * Write the block metadata rows of one write call, after all its files are written, in calls of at most
+     * [METADATA_ROWS_PER_CALL] rows. Any failure propagates.
      */
     private suspend fun writeMetadata(metadata: List<JniBlockMeta>) {
-        runCatching {
-            backend.writeBlockMetadata(metadata)
-        }.onFailure {
-            Twig.error { "Failed to write block metadata with $it" }
-            // We should inform the caller about the operation failure as well
+        try {
+            metadata.chunked(METADATA_ROWS_PER_CALL).forEach { rows ->
+                backend.writeBlockMetadata(rows)
+            }
+        } catch (t: Throwable) {
+            Twig.error { "Failed to write block metadata with $t" }
+            throw t
         }
     }
 
@@ -103,6 +111,11 @@ internal class FileCompactBlockRepository(
          * Logcat tag of the Valu block cache line written at start.
          */
         const val LOG_TAG = "VerusBlockCache"
+
+        /**
+         * Most metadata rows per backend call (JNI local references; see [write]).
+         */
+        internal const val METADATA_ROWS_PER_CALL = 100
 
         /**
          * @param blockCacheRoot The root directory for the compact block cache (contains the database and a
