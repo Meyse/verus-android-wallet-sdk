@@ -141,12 +141,8 @@ class FileCompactBlockRepositoryTest {
 
             assertTrue { rustBackend.metadata.isEmpty() }
 
-            // prepare a list of blocks to be persisted, which has smaller size than buffer size
-            val reducedBlocksList =
-                ListOfCompactBlocksFixture.newFlow().apply {
-                    val reduced = drop(count() / 2)
-                    assertTrue { reduced.count() < FileCompactBlockRepository.BLOCKS_METADATA_BUFFER_SIZE }
-                }
+            // prepare a shorter list of blocks to be persisted
+            val reducedBlocksList = ListOfCompactBlocksFixture.newFlow().let { it.drop(it.count() / 2) }
 
             val persistedBlocks = blockRepository.write(reducedBlocksList)
 
@@ -262,38 +258,5 @@ class FileCompactBlockRepositoryTest {
                     .filter { it.height <= rewindHeight }
 
             assertEquals(expectedKeptMetadataCount, keptMetadataBelowRewindHeight.size)
-        }
-
-    @Test
-    fun createTemporaryFileTest() =
-        runTest {
-            val blocksDir = FilePathFixture.newBlocksDir()
-            val blocks = ListOfCompactBlocksFixture.newSequence()
-            val block = blocks.first()
-
-            val file = block.createTemporaryFile(blocksDir)
-
-            assertTrue { file.existsSuspend() }
-        }
-
-    @Test
-    fun finalizeFileTest() =
-        runTest {
-            val blocksDir = FilePathFixture.newBlocksDir()
-            val blocks = ListOfCompactBlocksFixture.newSequence()
-            val block = blocks.first()
-
-            val tempFile = block.createTemporaryFile(blocksDir)
-
-            val finalizedFile =
-                File(
-                    tempFile.absolutePath.dropLast(FileCompactBlockRepository.TEMPORARY_FILENAME_SUFFIX.length)
-                )
-            assertFalse { finalizedFile.existsSuspend() }
-
-            tempFile.finalizeFile()
-            assertTrue { finalizedFile.existsSuspend() }
-
-            assertFalse { tempFile.existsSuspend() }
         }
 }

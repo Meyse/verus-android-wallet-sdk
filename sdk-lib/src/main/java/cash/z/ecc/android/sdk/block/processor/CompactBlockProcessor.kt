@@ -1077,8 +1077,13 @@ class CompactBlockProcessor internal constructor(
          * size of batches of blocks to scan via librustzcash. The smaller the batch size for scanning, the more
          * granular information can be provided about scan state. Unfortunately, small batches may also lead to a lot
          * of overhead during scanning.
+         *
+         * Valu (Verus): 1000 (was 100), as in the iOS SDK: one tree-state fetch, one Rust scan call, one metadata
+         * write and one wallet summary per 1000 blocks. Memory: the download streams (one block in memory at a time);
+         * the Rust scan of a batch keeps the commitments and trial-decryption work of all its Sapling outputs. The
+         * densest 1000 Verus blocks to date (around 3,459,000) hold about 37,900 outputs: a few MB per batch.
          */
-        internal const val SYNC_BATCH_SIZE = 100
+        internal const val SYNC_BATCH_SIZE = 1000
 
         /**
          * Default size of batch of blocks for running the transaction enhancing.

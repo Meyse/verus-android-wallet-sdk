@@ -26,10 +26,15 @@ plugins {
 
 val myVersion = project.property("LIBRARY_VERSION").toString()
 val myArtifactId = "verus-android-sdk"
+// Valu: only this artifact gets its own version (block cache change). It must sort above LIBRARY_VERSION in Gradle's
+// version order (an extra numeric part does), so a transitive request for LIBRARY_VERSION (sdk-incubator-lib)
+// resolves to it. Its dependencies (backend-lib, lightwallet-client-lib) keep LIBRARY_VERSION.
+val valuSdkVersion = project.property("VALU_SDK_LIB_VERSION").toString()
 publishing {
     publications {
         publications.withType<MavenPublication>().all {
             artifactId = myArtifactId
+            version = valuSdkVersion
         }
     }
 }
@@ -45,6 +50,11 @@ android {
 
     buildFeatures {
         buildConfig = true
+    }
+
+    testOptions {
+        // JVM unit tests (src/test) call code that logs through android.util.Log (Twig).
+        unitTests.isReturnDefaultValues = true
     }
 
     buildTypes {
